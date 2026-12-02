@@ -30,6 +30,7 @@ Several sandboxes run at once.
 sandbx <agent> [path]              run agent (path defaults to cwd)
 sandbx <agent> [path] -- ARGS      pass ARGS to the agent
 sandbx <agent> [path] -s|--shell   bash in the sandbox, start agent yourself
+sandbx <agent> --temp              new empty dir under $TMPDIR (kept), not a project
 sandbx <agent> --dry-run           print the podman command, run nothing
 sandbx <agent> --no-relabel        skip SELinux :z relabeling
 sandbx <agent> --ram 8G --cpus 4   size the VM (krun only)
@@ -51,6 +52,10 @@ sandbx profile set <agent> <name>  set the agent's active profile
 
 Every launch prints a box with the agent, profile, runtime and port block;
 `--shell` adds how to start the agent from the shell.
+
+`--temp` mounts a fresh `$TMPDIR/sandbx-<agent>-<hex>/temp` instead of a
+project; the box shows that path. It always lands at `/workspace/temp`, and is
+kept after exit: `sandbx claude /tmp/sandbx-claude-<hex>/temp` reopens it.
 
 Agents: `claude`, `codex`, `copilot`, `opencode`, `vibe`.
 
@@ -140,11 +145,23 @@ CLI version:
 ```sh
 sandbx build claude                     # rebuild one agent
 sandbx build                            # rebuild all agents
-sandbx build --base --no-cache --pull   # also rebuild base + ubuntu:26.04
+sandbx build --base --no-cache --pull   # also rebuild base + kali-last-release
 ```
 
 `--no-cache` and `--pull` only affect the base image. Old layers stay on
 disk — `podman image prune` reclaims space.
+
+The base is on trial on Kali's fixed release with `kali-linux-headless`
+(`images/Containerfile.base.kali`), a several-GB image.
+The Ubuntu one is still in `images/Containerfile.base`: to roll back, set
+`BASE_CONTAINERFILE` in `sandbx.py` back to it and run `sandbx build --base`.
+To keep an Ubuntu build around for an instant switch, tag it before the first
+Kali build:
+
+```sh
+podman tag sandbx-base sandbx-base-ubuntu                        # before
+podman tag sandbx-base-ubuntu sandbx-base && sandbx build --no-base   # rollback
+```
 
 ## Install / uninstall
 

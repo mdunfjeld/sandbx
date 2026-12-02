@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import socket
@@ -30,9 +31,18 @@ CONTAINER_USER = "agent"
 CONTAINER_UID = 1000
 CONTAINER_HOME = "/home/agent"
 BASE_IMAGE = "sandbx-base"
+# The Containerfile under images/ that BASE_IMAGE is built from. Kali is on
+# trial; Containerfile.base is the Ubuntu one, kept so setting this back to it
+# (then `sandbx build --base`) is the whole rollback.
+BASE_CONTAINERFILE = "Containerfile.base.kali"
 # Where every agent's project lands inside the container. Rendered by
 # workdir_for(); see there for the placeholders and why both are needed.
 WORKDIR_TEMPLATE = "/workspace/{name}"
+# The project directory --temp creates, inside a fresh $TMPDIR/sandbx-* dir.
+# A fixed name means every --temp sandbox lands at the same /workspace/temp, so
+# agents that key state by project path (Claude's trust prompt and history)
+# see one project, not a new one per run.
+TEMP_PROJECT = "temp"
 # Run instead of the agent under --shell. Same as the base image's CMD, but
 # spelled out so the argv stays pure and testable.
 SHELL_COMMAND = ("/bin/bash", "-l")
@@ -738,6 +748,28 @@ def resolve_project(raw: str) -> Path:
     return project
 
 
+def temp_project(name: str, root: Path | None = None) -> Path:
+    """Where a --temp sandbox's project goes: TEMP_PROJECT inside a fresh
+    sandbx-<agent>-<hex> dir under *root* (default: $TMPDIR, resolved like
+    every other project path). Picked, not created, so --dry-run can print it
+    and a launch that fails its checks leaves nothing behind."""
+    if root is None:
+        root = Path(tempfile.gettempdir()).resolve()
+    return root / f"sandbx-{name}-{secrets.token_hex(4)}" / TEMP_PROJECT
+
+
+def create_temp_project(project: Path) -> None:
+    """Create *project* from temp_project(). The outer dir is private to you,
+    as mkdtemp makes it, and never one that already exists: in a shared /tmp
+    that could be another user's dir, or a symlink planted under the name."""
+    try:
+        project.parent.mkdir(mode=0o700)
+        project.mkdir()
+    except OSError as exc:
+        raise SandboxError(
+            f"cannot create {project}: {exc.strerror or exc}") from None
+
+
 def use_color(stream=None, env: Mapping[str, str] | None = None) -> bool:
     """Whether to color what goes to *stream* (default stderr): only when it is
     a terminal, and never with NO_COLOR set (no-color.org) or TERM=dumb."""
@@ -767,11 +799,13 @@ _BANNER_MIN_WIDTH = 46
 
 
 def sandbox_banner(name: str, profile: str, runtime: str, host_block: int, *,
-                   shell: bool = False, color: bool = False) -> str:
+                   shell: bool = False, color: bool = False,
+                   temp: Path | None = None) -> str:
     """The box every run prints before the sandbox starts; shell=True adds a
-    hint below it on how to start the agent. Pure, so tests can check it; every
-    cell is padded as plain text and only then colored, so the right border
-    lines up whether or not color is on.
+    hint below it on how to start the agent, and temp, a --temp project, a row
+    with its host path. Pure, so tests can check it; every cell is padded as
+    plain text and only then colored, so the right border lines up whether or
+    not color is on.
     """
     try:
         runtime_code, runtime_desc = RUNTIME_BANNER[runtime]
@@ -787,6 +821,9 @@ def sandbox_banner(name: str, profile: str, runtime: str, host_block: int, *,
         ("ports", [(port_span(block_ports(host_block)), "1;36"),
                    ("$SANDBX_HOST_PORTS", "2")]),
     ]
+    if temp is not None:
+        # The only place the path is shown, and the dir outlives the sandbox.
+        rows.append(("project", [(str(temp), "1"), ("kept after exit", "2")]))
     label_w = max(len(label) for label, _ in rows) + 4
 
     def plain(cells):
@@ -829,8 +866,12 @@ def cmd_run(name: str, argv: Sequence[str]) -> int:
         prog=f"sandbx {name}",
         description=f"Run {name} in a disposable sandbox.",
     )
-    parser.add_argument("path", nargs="?", default=".",
+    # None rather than ".", so an explicit path can be refused with --temp.
+    parser.add_argument("path", nargs="?", default=None,
                         help="project directory to expose (default: cwd)")
+    parser.add_argument("--temp", action="store_true",
+                        help="expose a new, empty directory under $TMPDIR "
+                             "instead of a project; it is kept after exit")
     parser.add_argument("--no-relabel", action="store_true",
                         help="skip SELinux :z relabeling; disable label confinement instead")
     parser.add_argument("--dry-run", action="store_true",
@@ -858,6 +899,8 @@ def cmd_run(name: str, argv: Sequence[str]) -> int:
                              f"sandbx may run on, up to {VM_MAX_CPUS})"),
     ]
     opts = parser.parse_args(ours)
+    if opts.temp and opts.path is not None:
+        parser.error("--temp cannot be combined with a project path")
     if opts.shell and passthrough:
         parser.error("--shell cannot be combined with -- ARGS")
     if opts.runtime != VM_RUNTIME:
@@ -868,7 +911,9 @@ def cmd_run(name: str, argv: Sequence[str]) -> int:
 
     profile = resolve_profile(name, opts.profile)
 
-    project = resolve_project(opts.path)
+    # A --temp project does not exist yet; it is created at launch below.
+    project = (temp_project(name) if opts.temp
+               else resolve_project(opts.path or "."))
     agents_root = state_root()
     validate_project(project, home_dir(), agents_root)
 
@@ -905,8 +950,11 @@ def cmd_run(name: str, argv: Sequence[str]) -> int:
     # after the checks above so a failed launch leaves no stray state behind.
     (agents_root / AGENTS[name].state_dir / profile).mkdir(
         parents=True, exist_ok=True)
+    if opts.temp:
+        create_temp_project(project)
     print(sandbox_banner(name, profile, opts.runtime, host_block,
-                         shell=opts.shell, color=use_color()), file=sys.stderr)
+                         shell=opts.shell, color=use_color(),
+                         temp=project if opts.temp else None), file=sys.stderr)
     try:
         os.execvp("podman", args)  # replaces this process; keeps the TTY clean
     except OSError as exc:
@@ -926,7 +974,8 @@ def cmd_build(argv: Sequence[str]) -> int:
     parser.add_argument("--no-cache", action="store_true",
                         help="ignore cached layers; needed to pick up new agent versions")
     parser.add_argument("--pull", action="store_true",
-                        help="re-fetch ubuntu:24.04 (applies to the base image only)")
+                        help="re-fetch the registry image the base is built FROM "
+                             "(applies to the base image only)")
     opts = parser.parse_args(list(argv))
 
     if not opts.agent and not opts.all:
@@ -937,10 +986,10 @@ def cmd_build(argv: Sequence[str]) -> int:
     # need updating. So build it only when asked, or when it does not exist yet
     # -- without it the agent builds fail on an unknown FROM.
     if opts.base or (not opts.no_base and not image_exists(BASE_IMAGE)):
-        _build_image(BASE_IMAGE, IMAGES_DIR / "Containerfile.base",
+        _build_image(BASE_IMAGE, IMAGES_DIR / BASE_CONTAINERFILE,
                      no_cache=opts.no_cache, pull=opts.pull)
     for name in targets:
-        # --pull only concerns the registry base (ubuntu:24.04), which the agent
+        # --pull only concerns the registry image the base is FROM, which the agent
         # images do not reference; passing it here would be a no-op at best.
         _build_image(AGENTS[name].image, IMAGES_DIR / f"Containerfile.{name}",
                      no_cache=True)
@@ -1199,7 +1248,7 @@ def _profile_set(agent: str, name: str) -> int:
     return 0
 
 
-USAGE = f"""usage: sandbx <agent> [path] [options]
+USAGE = f"""usage: sandbx <agent> [path|--temp] [options]
        sandbx build [agent|--all]
        sandbx list
        sandbx reset <agent> [-p PROFILE|--all-profiles]

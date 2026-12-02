@@ -1,0 +1,81 @@
+# Shared toolchain for every agent sandbox, on Kali. Per-agent images are thin
+# layers on top of this one (see Containerfile.claude and friends), so bumping a
+# single agent does not rebuild any of this.
+#
+# Kali is on trial: Containerfile.base is the Ubuntu equivalent, kept for
+# rollback (see BASE_CONTAINERFILE in sandbx.py).
+#
+# kali-last-release is Kali's last point release, with apt pinned to the
+# kali-last-snapshot suite, so rebuilds stay on a fixed package set instead of
+# following kali-rolling. Fully qualified so podman never asks which registry.
+FROM docker.io/kalilinux/kali-last-release
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# ---- Kali toolset ----
+# kali-linux-headless is Kali's default tool selection minus the desktop, the
+# metapackage Kali recommends for containers. It is several GB, so it gets its
+# own layer ahead of the short list below: editing that list does not
+# re-download all of this.
+RUN apt-get update && apt-get install -y kali-linux-headless \
+    && rm -rf /var/lib/apt/lists/*
+
+# ---- Base packages ----
+# Same list as the Ubuntu base; much of it is already in kali-linux-headless, but
+# keeping it explicit means nothing here relies on what Kali puts in it. nmap
+# and ncat live in Kali's non-free, which the image's kali.sources already
+# enables. Kali ships Node 24, which covers the Codex and Copilot CLIs'
+# Node >= 22 requirement without NodeSource.
+RUN apt-get update && apt-get install -y \
+    proxychains4 \
+    iproute2 \
+    sudo \
+    curl \
+    git \
+    pipx \
+    ca-certificates \
+    python3-virtualenv \
+    wireshark \
+    python3-pip \
+    unzip \
+    ncat \
+    less \
+    vim \
+    tshark \
+    nmap \
+    binwalk \
+    gnupg \
+    build-essential \
+    adb \
+    apktool \
+    golang \
+    zipalign \
+    apksigner \
+    nodejs \
+    npm \
+    && rm -rf /var/lib/apt/lists/*
+
+# ---- Container user ----
+# Kali's image has no uid 1000 user, so `agent` takes it directly and
+# `--userns=keep-id:uid=1000` lands the host user squarely on this account.
+# The name must NOT be the host username: the launcher mirrors the project's
+# host path into the container, which would collide with /home/<hostuser>.
+RUN groupadd -g 1000 agent \
+    && useradd -m -u 1000 -g 1000 -s /bin/bash agent \
+    && echo "agent ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/agent \
+    && chmod 0440 /etc/sudoers.d/agent
+
+USER agent
+ENV PATH=/home/agent/.local/bin:$PATH
+
+RUN pipx install frida-tools \
+    && pipx install impacket \
+    && pipx install git+https://github.com/Pennyw0rth/NetExec \
+    && pipx install git+https://github.com/ly4k/Certipy.git \
+    && pipx install uv
+
+COPY --chown=agent:agent bashrc /home/agent/.bashrc
+
+# No ENTRYPOINT on purpose: the launcher passes -w and the agent command
+# explicitly, which replaces the old "find the first non-.claude directory" hack.
+CMD ["/bin/bash", "-l"]

@@ -404,17 +404,24 @@ class TestFlags(unittest.TestCase):
 
 
 class CliRunner:
-    def run_cli(self, name, args, *, real=False, kvm=True, profiles=None):
+    def run_cli(self, name, args, *, real=False, kvm=True, profiles=None,
+                path=True, tmpdir=None):
         """cmd_run against a temp project and state root; returns (rc, out, err).
 
         real=True goes past --dry-run with podman and execvp faked out. The
         host-facing probes are faked either way: the port block is always the
         first, and kvm decides whether /dev/kvm looks usable. profiles, if
         given, is the "agents" mapping written to profiles.json first.
+        path=False leaves out the project argument, as --temp wants. tmpdir is
+        what tempfile.gettempdir() returns, so --temp never touches the real
+        /tmp; pass one that outlives this call to inspect what was made there.
         """
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp) / "proj"
             project.mkdir()
+            if tmpdir is None:
+                tmpdir = Path(tmp) / "t"
+                tmpdir.mkdir()
             env = {"HOME": str(Path(tmp) / "home"),
                    "XDG_DATA_HOME": str(Path(tmp) / "data")}
             if profiles is not None:
@@ -428,13 +435,17 @@ class CliRunner:
                     sandbx, "pick_host_block", return_value=sandbx.HOST_BLOCKS[0]))
                 stack.enter_context(unittest.mock.patch.object(
                     sandbx, "have_kvm", return_value=kvm))
+                # gettempdir() caches; setting tempfile.tempdir is the
+                # documented override, and it beats $TMPDIR.
+                stack.enter_context(unittest.mock.patch.object(
+                    sandbx.tempfile, "tempdir", str(tmpdir)))
                 self.execvp = None
                 if real:
                     stack.enter_context(unittest.mock.patch.object(
                         sandbx.shutil, "which", return_value="/usr/bin/podman"))
                     self.execvp = stack.enter_context(
                         unittest.mock.patch.object(sandbx.os, "execvp"))
-                rc = sandbx.cmd_run(name, [str(project), *args])
+                rc = sandbx.cmd_run(name, [str(project)] * path + list(args))
             return rc, out.getvalue(), err.getvalue()
 
 
@@ -511,9 +522,9 @@ class TestBanner(CliRunner, unittest.TestCase):
     --shell adds a hint below it on how to start the agent."""
 
     def banner(self, name="claude", profile="default", runtime="krun",
-               block=30010, shell=True, color=False):
+               block=30010, shell=True, color=False, temp=None):
         return sandbx.sandbox_banner(name, profile, runtime, block,
-                                     shell=shell, color=color)
+                                     shell=shell, color=color, temp=temp)
 
     def test_shows_every_field_for_every_agent_and_runtime(self):
         for name, agent in AGENTS.items():
@@ -567,6 +578,24 @@ class TestBanner(CliRunner, unittest.TestCase):
                     for line in box[1:-1]:
                         self.assertTrue(line.startswith("│") and line.endswith("│"))
 
+    def test_temp_row_only_with_a_temp_project(self):
+        temp = Path("/tmp/sandbx-claude-0123abcd/temp")
+        self.assertIn(f"project    {temp}  kept after exit",
+                      self.banner(temp=temp))
+        for text in ("project", "kept after exit"):
+            self.assertNotIn(text, self.banner())
+
+    def test_temp_row_lines_up_and_colors_cleanly(self):
+        for temp in (Path("/tmp/sandbx-claude-0123abcd/temp"),
+                     Path("/var/tmp/" + "d" * 100 + "/sandbx-x-0123abcd/temp")):
+            for color in (False, True):
+                with self.subTest(width=len(str(temp)), color=color):
+                    text = self.banner(shell=False, color=color, temp=temp)
+                    box = ANSI.sub("", text).splitlines()
+                    self.assertEqual(len({len(line) for line in box}), 1, box)
+                    self.assertEqual(ANSI.sub("", text),
+                                     self.banner(shell=False, temp=temp))
+
     def test_use_color_only_on_a_terminal(self):
         self.assertTrue(sandbx.use_color(FakeTty(), {"TERM": "xterm"}))
         self.assertFalse(sandbx.use_color(io.StringIO(), {"TERM": "xterm"}))
@@ -615,6 +644,108 @@ class TestKvmCheck(CliRunner, unittest.TestCase):
     def test_crun_runs_without_kvm(self):
         self.run_cli("claude", ["--runtime", "crun"], real=True, kvm=False)
         self.assertIn("--runtime=crun", self.execvp.call_args.args[1])
+
+
+class TestTempProject(CliRunner, unittest.TestCase):
+    """--temp exposes a new, empty dir under $TMPDIR instead of a project. It
+    is made only by a launch that passed its checks, and kept after exit."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmpdir = Path(tmp.name).resolve()
+
+    def made(self):
+        return sorted(self.tmpdir.iterdir())
+
+    def temp_run(self, name="claude", args=(), **kw):
+        kw.setdefault("path", False)
+        return self.run_cli(name, ["--temp", *args], tmpdir=self.tmpdir, **kw)
+
+    def test_real_run_mounts_a_new_empty_dir_for_every_agent(self):
+        for name in AGENTS:
+            with self.subTest(agent=name):
+                _, _, err = self.temp_run(name, real=True)
+                args = self.execvp.call_args.args[1]
+                src, dst, _ = parse_mount(mounts(args)[1])
+                src = Path(src)
+                self.assertEqual(src.name, sandbx.TEMP_PROJECT)
+                self.assertEqual(src.parent.parent, self.tmpdir)
+                self.assertRegex(src.parent.name, rf"^sandbx-{name}-[0-9a-f]{{8}}$")
+                self.assertTrue(src.is_dir())
+                self.assertEqual(list(src.iterdir()), [])
+                self.assertEqual(src.parent.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(dst, "/workspace/temp")
+                self.assertEqual(args[args.index("-w") + 1], "/workspace/temp")
+                self.assertEqual(err, sandbx.sandbox_banner(
+                    name, "default", "krun", 30010, temp=src) + "\n")
+
+    def test_every_run_gets_its_own_dir(self):
+        for _ in range(2):
+            self.temp_run(real=True)
+        self.assertEqual(len(self.made()), 2)
+
+    def test_combines_with_shell_and_crun(self):
+        _, _, err = self.temp_run(args=["--shell", "--runtime", "crun"],
+                                  real=True, kvm=False)
+        args = self.execvp.call_args.args[1]
+        self.assertEqual(args[-2:], list(sandbx.SHELL_COMMAND))
+        self.assertIn("kept after exit", err)
+        self.assertEqual(len(self.made()), 1)
+
+    def test_refuses_a_project_path_too(self):
+        for kw in ({"path": True}, {"args": ["."]}):
+            with self.subTest(**kw):
+                with self.assertRaises(SystemExit):
+                    self.temp_run(real=True, **kw)
+                self.execvp.assert_not_called()
+                self.assertEqual(self.made(), [])
+
+    def test_dry_run_prints_the_path_and_creates_nothing(self):
+        rc, out, err = self.temp_run(args=["--dry-run"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(err, "")
+        self.assertIn(f"{self.tmpdir}/sandbx-claude-", out)
+        self.assertIn("/temp:/workspace/temp:z", out)
+        self.assertEqual(self.made(), [])
+
+    def test_failed_launch_creates_nothing(self):
+        with self.assertRaises(SandboxError):
+            self.temp_run(real=True, kvm=False)
+        self.execvp.assert_not_called()
+        self.assertEqual(self.made(), [])
+
+    def test_temp_project_is_picked_not_created(self):
+        a, b = (sandbx.temp_project("codex", self.tmpdir) for _ in range(2))
+        self.assertNotEqual(a, b)
+        self.assertEqual(a.name, sandbx.TEMP_PROJECT)
+        self.assertEqual(self.made(), [])
+
+    def test_default_root_is_the_resolved_tmpdir(self):
+        real, link = self.tmpdir / "real", self.tmpdir / "link"
+        real.mkdir()
+        link.symlink_to(real)
+        with unittest.mock.patch.object(sandbx.tempfile, "tempdir", str(link)):
+            self.assertEqual(sandbx.temp_project("claude").parent.parent, real)
+
+    def test_never_takes_over_an_existing_dir(self):
+        with unittest.mock.patch.object(sandbx.secrets, "token_hex",
+                                        return_value="0123abcd"):
+            project = sandbx.temp_project("claude", self.tmpdir)
+        project.parent.mkdir()
+        with self.assertRaises(SandboxError) as ctx:
+            sandbx.create_temp_project(project)
+        self.assertIn(str(project), str(ctx.exception))
+        self.assertFalse(project.exists())
+
+    def test_never_follows_a_planted_symlink(self):
+        elsewhere = self.tmpdir / "elsewhere"
+        elsewhere.mkdir()
+        project = sandbx.temp_project("claude", self.tmpdir)
+        project.parent.symlink_to(elsewhere)
+        with self.assertRaises(SandboxError):
+            sandbx.create_temp_project(project)
+        self.assertEqual(list(elsewhere.iterdir()), [])
 
 
 def annotations(args):
@@ -1241,6 +1372,23 @@ class TestBuildFlags(unittest.TestCase):
     def test_flags_compose_with_agent_and_no_base(self):
         calls = self.builds(["claude", "--no-cache", "--no-base"])
         self.assertEqual(calls, [(AGENTS["claude"].image, True, False)])
+
+    def test_base_containerfile_exists(self):
+        self.assertTrue((sandbx.IMAGES_DIR / sandbx.BASE_CONTAINERFILE).is_file())
+
+    def test_base_is_built_from_base_containerfile(self):
+        files = {}
+        def record(tag, containerfile, *, no_cache=False, pull=False):
+            files[tag] = containerfile
+        with unittest.mock.patch.object(sandbx, "_build_image", record), \
+             unittest.mock.patch.object(sandbx, "image_exists", lambda tag: True):
+            sandbx.cmd_build(["--base"])
+        self.assertEqual(files[sandbx.BASE_IMAGE],
+                         sandbx.IMAGES_DIR / sandbx.BASE_CONTAINERFILE)
+
+    def test_ubuntu_rollback_containerfile_kept(self):
+        """Kali is on trial; the Ubuntu base is what rolling back points at."""
+        self.assertTrue((sandbx.IMAGES_DIR / "Containerfile.base").is_file())
 
 
 class TestRegistry(unittest.TestCase):
