@@ -1,11 +1,27 @@
-# Shared toolchain for every agent sandbox. Per-agent images are thin layers on
-# top of this one (see Containerfile.claude and friends), so bumping a single
-# agent does not rebuild any of this.
-FROM ubuntu:26.04
+# Shared toolchain for every agent sandbox, on Kali. Per-agent images are thin
+# layers on top of this one (see Containerfile.claude and friends), so bumping a
+# single agent does not rebuild any of this.
+#
+# kali-last-release is Kali's last point release, with apt pinned to the
+# kali-last-snapshot suite, so rebuilds stay on a fixed package set instead of
+# following kali-rolling. Fully qualified so podman never asks which registry.
+FROM docker.io/kalilinux/kali-last-release
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+# ---- Kali toolset ----
+# kali-linux-headless is Kali's default tool selection minus the desktop, the
+# metapackage Kali recommends for containers. It is several GB, so it gets its
+# own layer ahead of the short list below: editing that list does not
+# re-download all of this.
+RUN apt-get update && apt-get install -y kali-linux-headless \
+    && rm -rf /var/lib/apt/lists/*
+
 # ---- Base packages ----
+# Much of this is already in kali-linux-headless, but keeping it explicit means nothing here relies on what Kali puts in it. nmap
+# and ncat live in Kali's non-free, which the image's kali.sources already
+# enables. Kali ships Node 24, which covers the Codex and Copilot CLIs'
+# Node >= 22 requirement without NodeSource.
 RUN apt-get update && apt-get install -y \
     proxychains4 \
     iproute2 \
@@ -31,21 +47,16 @@ RUN apt-get update && apt-get install -y \
     golang \
     zipalign \
     apksigner \
-    && rm -rf /var/lib/apt/lists/*
-
-# ---- Node 22 ----
-# The Codex and Copilot CLIs require Node >= 22; noble ships 18.
-RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
-    && apt-get install -y nodejs \
+    nodejs \
+    npm \
     && rm -rf /var/lib/apt/lists/*
 
 # ---- Container user ----
-# noble already ships an `ubuntu` user at uid 1000. Reclaim that uid for `agent`
-# so `--userns=keep-id:uid=1000` lands the host user squarely on this account.
+# Kali's image has no uid 1000 user, so `agent` takes it directly and
+# `--userns=keep-id:uid=1000` lands the host user squarely on this account.
 # The name must NOT be the host username: the launcher mirrors the project's
 # host path into the container, which would collide with /home/<hostuser>.
-RUN userdel -r ubuntu 2>/dev/null || true \
-    && groupadd -g 1000 agent \
+RUN groupadd -g 1000 agent \
     && useradd -m -u 1000 -g 1000 -s /bin/bash agent \
     && echo "agent ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/agent \
     && chmod 0440 /etc/sudoers.d/agent

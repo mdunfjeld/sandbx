@@ -31,10 +31,6 @@ CONTAINER_USER = "agent"
 CONTAINER_UID = 1000
 CONTAINER_HOME = "/home/agent"
 BASE_IMAGE = "sandbx-base"
-# The Containerfile under images/ that BASE_IMAGE is built from. Kali is on
-# trial; Containerfile.base is the Ubuntu one, kept so setting this back to it
-# (then `sandbx update --base`) is the whole rollback.
-BASE_CONTAINERFILE = "Containerfile.base.kali"
 # Where every agent's project lands inside the container. Rendered by
 # workdir_for(); see there for the placeholders and why both are needed.
 WORKDIR_TEMPLATE = "/workspace/{name}"
@@ -989,7 +985,7 @@ def cmd_update(argv: Sequence[str]) -> int:
     # The base is rebuilt to pick up new packages, which a cached apt-get layer
     # never does, so it skips the cache unless --cache asks otherwise.
     if opts.base or (not opts.no_base and not image_exists(BASE_IMAGE)):
-        _build_image(BASE_IMAGE, IMAGES_DIR / BASE_CONTAINERFILE,
+        _build_image(BASE_IMAGE, IMAGES_DIR / "Containerfile.base",
                      no_cache=not opts.cache, pull=opts.pull)
     for name in targets:
         # --pull only concerns the registry image the base is FROM, which the agent

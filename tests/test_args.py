@@ -1395,7 +1395,7 @@ class TestUpdateFlags(unittest.TestCase):
         self.assertEqual(calls, [(AGENTS["claude"].image, True, False)])
 
     def test_base_containerfile_exists(self):
-        self.assertTrue((sandbx.IMAGES_DIR / sandbx.BASE_CONTAINERFILE).is_file())
+        self.assertTrue((sandbx.IMAGES_DIR / "Containerfile.base").is_file())
 
     def test_base_is_built_from_base_containerfile(self):
         files = {}
@@ -1405,11 +1405,7 @@ class TestUpdateFlags(unittest.TestCase):
              unittest.mock.patch.object(sandbx, "image_exists", lambda tag: True):
             sandbx.cmd_update(["--base"])
         self.assertEqual(files[sandbx.BASE_IMAGE],
-                         sandbx.IMAGES_DIR / sandbx.BASE_CONTAINERFILE)
-
-    def test_ubuntu_rollback_containerfile_kept(self):
-        """Kali is on trial; the Ubuntu base is what rolling back points at."""
-        self.assertTrue((sandbx.IMAGES_DIR / "Containerfile.base").is_file())
+                         sandbx.IMAGES_DIR / "Containerfile.base")
 
 
 class TestRegistry(unittest.TestCase):
