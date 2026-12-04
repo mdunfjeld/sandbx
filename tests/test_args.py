@@ -208,7 +208,7 @@ class TestRegistryValidation(unittest.TestCase):
 
     def test_every_command_path_is_covered(self):
         """main() validates before dispatch, so no subcommand can skip it."""
-        for args in (["list"], ["build"], ["reset", "claude"], ["claude", "."],
+        for args in (["list"], ["update"], ["reset", "claude"], ["claude", "."],
                      ["profile", "list"]):
             with self.subTest(argv=args):
                 with self.broken(state_dir="codex"):
@@ -580,10 +580,8 @@ class TestBanner(CliRunner, unittest.TestCase):
 
     def test_temp_row_only_with_a_temp_project(self):
         temp = Path("/tmp/sandbx-claude-0123abcd/temp")
-        self.assertIn(f"project    {temp}  kept after exit",
-                      self.banner(temp=temp))
-        for text in ("project", "kept after exit"):
-            self.assertNotIn(text, self.banner())
+        self.assertIn(f"project    {temp} ", self.banner(temp=temp))
+        self.assertNotIn("project", self.banner())
 
     def test_temp_row_lines_up_and_colors_cleanly(self):
         for temp in (Path("/tmp/sandbx-claude-0123abcd/temp"),
@@ -690,7 +688,8 @@ class TestTempProject(CliRunner, unittest.TestCase):
                                   real=True, kvm=False)
         args = self.execvp.call_args.args[1]
         self.assertEqual(args[-2:], list(sandbx.SHELL_COMMAND))
-        self.assertIn("kept after exit", err)
+        (made,) = self.made()
+        self.assertIn(str(made / sandbx.TEMP_PROJECT), err)
         self.assertEqual(len(self.made()), 1)
 
     def test_refuses_a_project_path_too(self):
@@ -1295,7 +1294,7 @@ class TestAgentEnv(unittest.TestCase):
         self.assertIn(f"VIBE_HOME={agent.config_path}", argv("vibe"))
 
 
-class TestBuildFlags(unittest.TestCase):
+class TestUpdateFlags(unittest.TestCase):
     """The flags that decide whether a rebuild actually reinstalls anything."""
 
     CF = Path("/repo/images/Containerfile.claude")
@@ -1320,13 +1319,13 @@ class TestBuildFlags(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-t") + 1], "sandbx-claude")
 
     def builds(self, args, base_exists=True):
-        """Run cmd_build with podman stubbed; return the recorded build calls."""
+        """Run cmd_update with podman stubbed; return the recorded build calls."""
         calls = []
         def record(tag, containerfile, *, no_cache=False, pull=False):
             calls.append((tag, no_cache, pull))
         with unittest.mock.patch.object(sandbx, "_build_image", record), \
              unittest.mock.patch.object(sandbx, "image_exists", lambda tag: base_exists):
-            sandbx.cmd_build(args)
+            sandbx.cmd_update(args)
         return calls
 
     def tags(self, args, **kw):
@@ -1352,10 +1351,32 @@ class TestBuildFlags(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.builds(["--base", "--no-base"])
 
-    def test_no_cache_reaches_every_image_built(self):
-        calls = self.builds(["--base", "--no-cache"])
+    def test_base_skips_cache_by_default(self):
+        """The base is rebuilt to pick up new packages; a cached layer never does."""
+        calls = self.builds(["--base"])
         self.assertTrue(all(no_cache for _, no_cache, _ in calls), calls)
         self.assertEqual(len(calls), len(AGENTS) + 1)   # base + every agent
+
+    def test_missing_base_skips_cache_too(self):
+        calls = self.builds([], base_exists=False)
+        self.assertEqual(calls[0], (sandbx.BASE_IMAGE, True, False))
+
+    def test_cache_flag_applies_to_the_base_only(self):
+        calls = self.builds(["--base", "--cache"])
+        self.assertEqual(calls[0], (sandbx.BASE_IMAGE, False, False))
+        for tag, no_cache, _ in calls[1:]:
+            with self.subTest(image=tag):
+                self.assertTrue(no_cache)
+
+    def test_no_cache_flag_is_gone(self):
+        """It is the default now; accepting it would suggest the default caches."""
+        with self.assertRaises(SystemExit), \
+             unittest.mock.patch("sys.stderr", io.StringIO()):
+            self.builds(["--base", "--no-cache"])
+
+    def test_build_command_is_gone(self):
+        with unittest.mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(sandbx.main(["build"]), 2)
 
     def test_pull_applies_to_the_base_only(self):
         """Agent images are FROM sandbx-base, so --pull is meaningless there."""
@@ -1370,7 +1391,7 @@ class TestBuildFlags(unittest.TestCase):
                 self.assertFalse(pull)
 
     def test_flags_compose_with_agent_and_no_base(self):
-        calls = self.builds(["claude", "--no-cache", "--no-base"])
+        calls = self.builds(["claude", "--cache", "--no-base"])
         self.assertEqual(calls, [(AGENTS["claude"].image, True, False)])
 
     def test_base_containerfile_exists(self):
@@ -1382,7 +1403,7 @@ class TestBuildFlags(unittest.TestCase):
             files[tag] = containerfile
         with unittest.mock.patch.object(sandbx, "_build_image", record), \
              unittest.mock.patch.object(sandbx, "image_exists", lambda tag: True):
-            sandbx.cmd_build(["--base"])
+            sandbx.cmd_update(["--base"])
         self.assertEqual(files[sandbx.BASE_IMAGE],
                          sandbx.IMAGES_DIR / sandbx.BASE_CONTAINERFILE)
 

@@ -6,7 +6,7 @@ only the project directory and its own credentials — nothing else.
 
 ```sh
 ./install.sh              # symlink into ~/.local/bin
-sandbx build              # build all images (once)
+sandbx update             # build all images (once)
 sandbx claude ~/project   # launch
 ```
 
@@ -37,8 +37,8 @@ sandbx <agent> --ram 8G --cpus 4   size the VM (krun only)
 sandbx <agent> --runtime crun      plain container, no VM
 sandbx <agent> -p work             run with one of the agent's profiles
 
-sandbx build [agent]               build images (base only if missing)
-sandbx build --base --no-cache     rebuild base from scratch
+sandbx update [agent]              rebuild agent images (base only if missing)
+sandbx update --base [--pull]      also rebuild base from scratch
 sandbx list                        show agents, images, profiles
 sandbx reset <agent> [-y]          delete the agent's active profile's state
 sandbx reset <agent> --all-profiles
@@ -139,28 +139,29 @@ not its loopback. A server in the VM must listen on `0.0.0.0` (e.g.
 
 ## Updating
 
-Agent images always skip the build cache, so a plain rebuild pulls the latest
-CLI version:
+Every image skips the build cache, so a plain rebuild pulls the latest CLI
+version, and a base rebuild the latest packages:
 
 ```sh
-sandbx build claude                     # rebuild one agent
-sandbx build                            # rebuild all agents
-sandbx build --base --no-cache --pull   # also rebuild base + kali-last-release
+sandbx update claude          # rebuild one agent
+sandbx update                 # rebuild all agents
+sandbx update --base --pull   # also rebuild base + kali-last-release
 ```
 
-`--no-cache` and `--pull` only affect the base image. Old layers stay on
-disk — `podman image prune` reclaims space.
+`--cache` reuses the base's cached layers, e.g. to resume a failed base build;
+agent images never use the cache. `--cache` and `--pull` only affect the base
+image. Old layers stay on disk — `podman image prune` reclaims space.
 
 The base is on trial on Kali's fixed release with `kali-linux-headless`
 (`images/Containerfile.base.kali`), a several-GB image.
 The Ubuntu one is still in `images/Containerfile.base`: to roll back, set
-`BASE_CONTAINERFILE` in `sandbx.py` back to it and run `sandbx build --base`.
+`BASE_CONTAINERFILE` in `sandbx.py` back to it and run `sandbx update --base`.
 To keep an Ubuntu build around for an instant switch, tag it before the first
 Kali build:
 
 ```sh
 podman tag sandbx-base sandbx-base-ubuntu                        # before
-podman tag sandbx-base-ubuntu sandbx-base && sandbx build --no-base   # rollback
+podman tag sandbx-base-ubuntu sandbx-base && sandbx update --no-base  # rollback
 ```
 
 ## Install / uninstall

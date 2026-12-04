@@ -7,7 +7,7 @@ structural rather than policy-based: a claude container has no copilot
 credentials because agents/copilot/ is simply absent from its mount table.
 
     sandbx claude ~/project
-    sandbx build --all
+    sandbx update --all
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ CONTAINER_HOME = "/home/agent"
 BASE_IMAGE = "sandbx-base"
 # The Containerfile under images/ that BASE_IMAGE is built from. Kali is on
 # trial; Containerfile.base is the Ubuntu one, kept so setting this back to it
-# (then `sandbx build --base`) is the whole rollback.
+# (then `sandbx update --base`) is the whole rollback.
 BASE_CONTAINERFILE = "Containerfile.base.kali"
 # Where every agent's project lands inside the container. Rendered by
 # workdir_for(); see there for the placeholders and why both are needed.
@@ -823,7 +823,7 @@ def sandbox_banner(name: str, profile: str, runtime: str, host_block: int, *,
     ]
     if temp is not None:
         # The only place the path is shown, and the dir outlives the sandbox.
-        rows.append(("project", [(str(temp), "1"), ("kept after exit", "2")]))
+        rows.append(("project", [(str(temp), "1")]))
     label_w = max(len(label) for label, _ in rows) + 4
 
     def plain(cells):
@@ -961,18 +961,19 @@ def cmd_run(name: str, argv: Sequence[str]) -> int:
         raise SandboxError(f"failed to exec podman: {exc}") from exc
 
 
-def cmd_build(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="sandbx build")
+def cmd_update(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(prog="sandbx update")
     parser.add_argument("agent", nargs="?", choices=sorted(AGENTS),
-                        help="agent image to build (default: --all)")
-    parser.add_argument("--all", action="store_true", help="build every agent image")
+                        help="agent image to update (default: --all)")
+    parser.add_argument("--all", action="store_true", help="update every agent image")
     base = parser.add_mutually_exclusive_group()
     base.add_argument("--base", action="store_true",
                       help="also rebuild the shared base image (default: only if missing)")
     base.add_argument("--no-base", action="store_true",
                       help="never build the base image, even if it is missing")
-    parser.add_argument("--no-cache", action="store_true",
-                        help="ignore cached layers; needed to pick up new agent versions")
+    parser.add_argument("--cache", action="store_true",
+                        help="reuse cached base layers (default: rebuild the base from "
+                             "scratch; agent images never use the cache)")
     parser.add_argument("--pull", action="store_true",
                         help="re-fetch the registry image the base is built FROM "
                              "(applies to the base image only)")
@@ -985,9 +986,11 @@ def cmd_build(argv: Sequence[str]) -> int:
     # The base changes rarely and takes minutes; agent images are the ones that
     # need updating. So build it only when asked, or when it does not exist yet
     # -- without it the agent builds fail on an unknown FROM.
+    # The base is rebuilt to pick up new packages, which a cached apt-get layer
+    # never does, so it skips the cache unless --cache asks otherwise.
     if opts.base or (not opts.no_base and not image_exists(BASE_IMAGE)):
         _build_image(BASE_IMAGE, IMAGES_DIR / BASE_CONTAINERFILE,
-                     no_cache=opts.no_cache, pull=opts.pull)
+                     no_cache=not opts.cache, pull=opts.pull)
     for name in targets:
         # --pull only concerns the registry image the base is FROM, which the agent
         # images do not reference; passing it here would be a no-op at best.
@@ -1249,7 +1252,7 @@ def _profile_set(agent: str, name: str) -> int:
 
 
 USAGE = f"""usage: sandbx <agent> [path|--temp] [options]
-       sandbx build [agent|--all]
+       sandbx update [agent|--all]
        sandbx list
        sandbx reset <agent> [-p PROFILE|--all-profiles]
        sandbx profile list [agent]
@@ -1274,7 +1277,7 @@ def main(argv: Sequence[str]) -> int:
     command, rest = argv[0], argv[1:]
     if command in AGENTS:
         return cmd_run(command, rest)
-    dispatch = {"build": cmd_build, "list": cmd_list, "reset": cmd_reset,
+    dispatch = {"update": cmd_update, "list": cmd_list, "reset": cmd_reset,
                 "profile": cmd_profile}
     if command in dispatch:
         return dispatch[command](rest)
