@@ -134,3 +134,7 @@ images.
 Run `./install.sh` again if you move the repo.
 
 For how sandbx works under the hood, see [docs/internals.md](docs/internals.md).
+
+## License
+
+MIT; see [LICENSE](LICENSE).
