@@ -94,9 +94,10 @@ def skeleton(name, **kw):
     for word in agent.command:
         subs.append((word, "<command>"))
 
-    # An agent may need several env vars (opencode needs four). How many is
-    # registry data, not behavior, so collapse the agent's own "-e K=V" pairs
-    # into one placeholder at the position of the first.
+    # An agent may need several env vars (opencode needs four) or none (agy).
+    # How many, zero included, is registry data, not behavior, so collapse the
+    # agent's own "-e K=V" pairs into one placeholder at the position of the
+    # first. With none, it goes where they would be: just before the image.
     own_env = {f"{k}={v}" for k, v in agent.env.items()}
     raw = argv(name, **kw)
     out, i, placed = [], 0, False
@@ -112,6 +113,9 @@ def skeleton(name, **kw):
             tok = tok.replace(old, new)
         out.append(tok)
         i += 1
+    if not placed:
+        at = out.index("<image>")
+        out[at:at] = ["-e", "<agent-env>"]
     return out
 
 
@@ -364,7 +368,7 @@ class TestFlags(unittest.TestCase):
         flags still exist upstream and `-- <flag>` still reaches them; what is
         gone is sandbx appending one for you."""
         automode_flags = [
-            "--dangerously-skip-permissions",          # claude
+            "--dangerously-skip-permissions",          # claude, agy
             "--dangerously-bypass-approvals-and-sandbox",  # codex
             "--allow-all-tools",                       # copilot
             "--auto-approve", "--yolo",                # vibe
@@ -1292,6 +1296,15 @@ class TestAgentEnv(unittest.TestCase):
         self.assertEqual(agent.config_path, f"{sandbx.CONTAINER_HOME}/.vibe")
         self.assertEqual(agent.env["VIBE_HOME"], agent.config_path)
         self.assertIn(f"VIBE_HOME={agent.config_path}", argv("vibe"))
+
+    def test_agy_mounts_the_hardcoded_gemini_dir(self):
+        """agy has no variable that moves its state off ~/.gemini; it persists
+        only if the mount is exactly that path, with no env to point elsewhere."""
+        agent = AGENTS["agy"]
+        self.assertEqual(agent.config_path, f"{sandbx.CONTAINER_HOME}/.gemini")
+        self.assertEqual(dict(agent.env), {})
+        state = AGENTS_ROOT / agent.state_dir / "default"
+        self.assertIn(f"{state}:{agent.config_path}:z", mounts(argv("agy")))
 
 
 class TestUpdateFlags(unittest.TestCase):

@@ -105,3 +105,23 @@ only if it is missing; `--base` rebuilds it.
 `--cache` reuses the base's cached layers, e.g. to resume a failed base build;
 agent images never use the cache. `--cache` and `--pull` only affect the base
 image. Old layers stay on disk until `podman image prune`.
+
+### Ghidra
+
+The base image has Kali's `ghidra` package (installed to `/usr/share/ghidra`,
+with openjdk-25-jdk and the Function ID databases), set up for headless use:
+
+- `analyzeHeadless` is on PATH (a symlink into `/usr/share/ghidra/support`).
+  It runs Java scripts out of the box. Kali's Ghidra has no Jython.
+- `pyghidra` runs Python scripts: `pyghidra --project-path /tmp/p ./bin
+  script.py`. It is Ghidra's own bundled pyghidra wheel, installed with pipx
+  against Kali's `python3-jpype`, because Ghidra bundles JPype wheels only up
+  to Python 3.13 and Kali's python3 is newer. Ghidra's `pyghidraRun` is not on
+  PATH: it builds its own venv and would try to compile JPype.
+- `GHIDRA_INSTALL_DIR=/usr/share/ghidra` is set for pyghidra and tools built
+  on it.
+
+Heap: `analyzeHeadless` defaults to 2G, set with `GHIDRA_HEADLESS_MAXMEM`.
+`pyghidra` uses Java's default, ¼ of guest RAM, and takes `-X mx6g`. The VM's
+default 4 GiB is tight for large binaries, so start those with `--ram 8G` or
+more.

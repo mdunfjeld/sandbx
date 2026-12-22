@@ -4,7 +4,8 @@ Run AI coding agents in disposable sandboxes. Each agent runs in its own small
 virtual machine and can only see your project and its own login, nothing else
 on your computer.
 
-Supported agents: `claude`, `codex`, `copilot`, `opencode`, `vibe`.
+Supported agents: `claude`, `codex`, `copilot`, `opencode`, `vibe`, `agy`
+(Google Antigravity CLI).
 
 ## Quick start
 
@@ -45,6 +46,18 @@ sandbx list                        show agents, images and profiles
 sandbx update                      update the agents (see Updating)
 sandbx reset <agent>               delete the agent's login and history
 ```
+
+### Signing in to agy
+
+agy's usual sign-in waits for your browser to call back into the sandbox,
+which it can't reach. Sign in with a code instead:
+
+```sh
+sandbx agy -- login --no-browser
+```
+
+Open the URL it prints, sign in, and paste the code back. The login is kept
+like any other agent's.
 
 ## Profiles
 
@@ -104,8 +117,9 @@ sandbx update                 # update all agents
 sandbx update --base --pull   # also rebuild the base image with the latest packages
 ```
 
-The base image is Kali Linux with its standard tools, so it takes a while to
-build and uses several GB. `podman image prune` frees the space used by old
+The base image is Kali Linux with its standard tools and headless Ghidra
+(`analyzeHeadless`, `pyghidra`), so it takes a while to build and uses several
+GB. `podman image prune` frees the space used by old
 images.
 
 ## Install / uninstall

@@ -173,6 +173,17 @@ AGENTS: dict[str, Agent] = {
         env={"VIBE_HOME": f"{CONTAINER_HOME}/.vibe"},
         command=("vibe",),
     ),
+    # agy (Google Antigravity CLI) has no variable that moves its state:
+    # settings, MCP config, skills and conversations all live under a
+    # hardcoded ~/.gemini, so the mount sits at exactly that path and sets no
+    # env. There is no D-Bus session bus in the sandbox, so agy skips the OS
+    # keyring and keeps its login in a file instead.
+    "agy": Agent(
+        image="sandbx-agy",
+        state_dir="agy",
+        config_path=f"{CONTAINER_HOME}/.gemini",
+        command=("agy",),
+    ),
 }
 
 

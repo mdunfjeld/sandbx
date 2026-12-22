@@ -1,0 +1,9 @@
+ARG BASE=sandbx-base
+FROM ${BASE}
+
+# Installs to ~/.local/bin/agy, already on PATH from the base image. The script
+# then runs `agy install`, which appends a second, harmless PATH line to
+# ~/.bashrc; install.sh has no way to pass that its --skip-path. agy updates
+# itself in the background, but only inside the disposable sandbox:
+# `sandbx update agy` is what makes a new version stick.
+RUN curl -fsSL https://antigravity.google/cli/install.sh | bash
